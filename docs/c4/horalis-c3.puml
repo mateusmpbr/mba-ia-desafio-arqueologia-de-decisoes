@@ -1,0 +1,62 @@
+@startuml horalis-c3
+!include <C4/C4_Component>
+
+title Horalis - C3 - Componentes da Aplicação Laravel (estado atual, HEAD)
+
+LAYOUT_WITH_LEGEND()
+
+Person(equipe, "Equipe da clínica", "Usa o painel pelo navegador.")
+System_Ext(app_mobile, "App do paciente", "Cliente da API v1.")
+
+ContainerDb_Ext(db, "Banco de dados", "PostgreSQL 16", "Schema único com tenant_id.")
+ContainerDb_Ext(redis, "Redis", "Redis 7", "Fila, cache e sessões.")
+ContainerDb_Ext(s3, "Armazenamento de anexos", "Amazon S3", "Bucket privado.")
+System_Ext(whatsapp, "WhatsApp Cloud API (Meta)", "Canal principal dos lembretes.")
+System_Ext(twilio, "Twilio", "SMS de fallback.")
+
+Container_Boundary(laravel, "Aplicação Laravel (mesmo código no app, no worker e no scheduler)") {
+    Component(painel, "Painel web", "Controllers HTTP + views Blade", "Agenda do dia, agendamentos e status, pacientes (busca por nome e CPF), profissionais, lista de espera e anexos.")
+    Component(login, "Autenticação do painel", "LoginController, guard de sessão", "Login por e-mail e senha da equipe; sessão no Redis.")
+    Component(api, "API v1", "Controllers Api/V1 + AgendamentoResource", "Horários livres, listar, marcar, remarcar e cancelar agendamentos do paciente.")
+    Component(api_auth, "Autenticação da API", "AuthController + Laravel Sanctum", "Emite token opaco por dispositivo para o paciente; valida o Bearer.")
+    Component(tenancy, "Tenancy", "Middleware IdentificarTenant, TenantContext, TenantScope, trait BelongsToTenant", "Identifica a clínica (usuário logado ou dono do token), filtra e preenche tenant_id nos models.")
+    Component(disponibilidade, "Serviço de disponibilidade", "Classe Disponibilidade (app/Agenda)", "Calcula horários livres e conflitos considerando faixas, bloqueios e feriados.")
+    Component(anexos, "Armazenamento de anexos", "Classe ArmazenamentoAnexos (app/Anexos)", "Grava no S3 por clínica e agendamento; gera URL temporária de 10 minutos.")
+    Component(models, "Models e criptografia de campos", "Eloquent, cast encrypted, HashCpf (HMAC-SHA256)", "Entidades da clínica; CPF e notas clínicas cifrados; cpf_hash para busca.")
+    Component(eventos, "Eventos de agendamento", "AgendamentoStatusAlterado + listeners", "Registra mudanças de status no log e marca a lista de espera como avisada em cancelamentos.")
+    Component(enfileirador, "Enfileirador de lembretes", "Comando lembretes:enfileirar (scheduler)", "Por clínica e no fuso dela, seleciona agendamentos das próximas 24h e despacha um job por agendamento.")
+    Component(job, "Job de lembrete", "EnviarLembreteAgendamento (worker, fila notificacoes)", "Monta a mensagem, envia pelo canal e grava lembrete_enviado_em.")
+    Component(canais, "Canais de lembrete", "CanalLembrete, FabricaDeCanais, CanalComFallback, WhatsAppCloud, SmsTwilio, LogCanal", "Cadeia com WhatsApp primeiro e SMS como fallback; driver log em desenvolvimento.")
+    Component(comandos, "Comandos operacionais", "relatorios:faltas, pacientes:criptografar", "Relatório de faltas por profissional; conversão de dados legados para campos cifrados.")
+}
+
+Rel(equipe, login, "Entra no painel", "HTTPS")
+Rel(equipe, painel, "Usa", "HTTPS, sessão + CSRF")
+Rel(app_mobile, api_auth, "Obtém token", "HTTPS/JSON")
+Rel(app_mobile, api, "Chama /api/v1", "HTTPS/JSON, Bearer")
+
+Rel(painel, tenancy, "Passa pelo middleware tenant")
+Rel(api, tenancy, "Passa pelo middleware tenant")
+Rel(api_auth, tenancy, "Define a clínica pelo slug no login")
+Rel(painel, disponibilidade, "Confere bloqueio e conflito")
+Rel(api, disponibilidade, "Calcula horários livres e conflitos")
+Rel(painel, anexos, "Upload e download de anexos")
+Rel(painel, models, "Lê e grava")
+Rel(api, models, "Lê e grava")
+Rel(models, eventos, "Dispara ao mudar status")
+Rel(tenancy, models, "Aplica escopo e preenche tenant_id")
+
+Rel(enfileirador, models, "Seleciona agendamentos")
+Rel(enfileirador, redis, "Despacha jobs e grava travas", "Redis/RESP")
+Rel(redis, job, "Entrega jobs ao worker", "Redis/RESP")
+Rel(job, models, "Carrega agendamento e paciente")
+Rel(job, canais, "Envia mensagem")
+Rel(canais, whatsapp, "Envia template", "HTTPS/JSON")
+Rel(canais, twilio, "Envia SMS", "HTTPS")
+Rel(comandos, models, "Consulta e converte dados")
+
+Rel(models, db, "SQL", "PDO pgsql")
+Rel(login, redis, "Sessão", "Redis/RESP")
+Rel(anexos, s3, "Grava objetos e assina URLs", "API S3/HTTPS")
+
+@enduml
